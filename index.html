@@ -91,6 +91,10 @@ svg.chart{display:block;width:100%;height:auto;overflow:visible}
 
 .listwrap{border:1px solid var(--line);border-radius:12px;overflow:hidden;background:var(--card);margin-bottom:16px}
 .listhead{padding:9px 14px;font-size:.7rem;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);border-bottom:1px solid var(--line);font-weight:700;display:flex;justify-content:space-between}
+.yearstrip{display:flex;flex-wrap:wrap;gap:6px;padding:10px 14px;border-bottom:1px solid var(--line);background:var(--bg)}
+.ybtn{appearance:none;border:1px solid var(--line);background:var(--card);border-radius:7px;padding:4px 11px;font-family:"Spline Sans Mono",monospace;font-size:.74rem;font-weight:500;color:var(--ink-2);cursor:pointer;transition:.12s}
+.ybtn:hover{border-color:var(--blue);color:var(--blue)}
+.ybtn.on{background:var(--blue);color:#fff;border-color:var(--blue)}
 .list{max-height:250px;overflow:auto;display:grid;grid-template-columns:1fr 1fr}
 .lrow{display:grid;grid-template-columns:26px 1fr auto;gap:10px;align-items:center;padding:10px 14px;cursor:pointer;border-bottom:1px solid var(--grid)}
 .lrow:hover{background:var(--bg)}
@@ -145,7 +149,7 @@ footer .note{font-style:italic}
     <div class="ph">
       <div>
         <h2>Lobbying by organization, over time</h2>
-        <div class="sub" id="exSub">Pick or search an organization below to see its communications over time as bars + a trend line. Switch to Compare to overlay several as lines.</div>
+        <div class="sub" id="exSub">Pick or search an organization to see its communications over time as bars + a trend line. Filter the list by year to see who was lobbying that year, or switch to Compare to overlay several as lines.</div>
       </div>
       <div class="modes">
         <button id="mSingle" class="on">Single</button>
@@ -160,6 +164,7 @@ footer .note{font-style:italic}
     </div>
     <div class="listwrap">
       <div class="listhead"><span id="listLabel">Organizations</span><span id="listCount"></span></div>
+      <div class="yearstrip" id="yearstrip"></div>
       <div class="list" id="list"></div>
     </div>
   </section>
@@ -286,7 +291,8 @@ function multiline(svg,tip,labels,seriesList){
   combo(document.getElementById('master'),document.getElementById('masterTip'),{
     labels:ys.map(r=>r.y), bars:ys.map(r=>r.comms), line:ys.map(r=>r.cos),
     dualLine:true, partialIdx:ys.length-1,
-    tipFmt:i=>`<b>${ys[i].y}</b>${i===ys.length-1?' (partial)':''}<br>${fmt(ys[i].comms)} communications<br><span class="c2">${fmt(ys[i].cos)} organizations</span>`
+    tipFmt:i=>`<b>${ys[i].y}</b>${i===ys.length-1?' (partial)':''}<br>${fmt(ys[i].comms)} communications<br><span class="c2">${fmt(ys[i].cos)} organizations</span> · click to list them`,
+    onBar:i=>setYear(ys[i].y)
   });
 })();
 
@@ -295,27 +301,55 @@ let mode='single';           // 'single' | 'compare'
 let gran='yearly';           // 'yearly' | 'monthly'
 let selected=null;           // single: client index
 let compareSel=[];           // compare: array of client indices
+let yearFilter=null;         // null = all years, or a specific year
 const listEl=document.getElementById('list'), searchEl=document.getElementById('search'), detailEl=document.getElementById('detail');
+
+const YEARS=DATA.overallYears.map(r=>r.y);
+// communications per organization per year, built once from the sparse series
+const clientYears=DATA.series.map(flat=>{const a=new Array(YEARS.length).fill(0);
+  for(let i=0;i<flat.length;i+=2)a[Math.floor(flat[i]/12)]+=flat[i+1];return a;});
+
+function renderYearStrip(){
+  const el=document.getElementById('yearstrip');
+  el.innerHTML=['All',...YEARS].map(y=>{
+    const on=(y==='All'&&yearFilter==null)||(y===yearFilter);
+    return `<button class="ybtn ${on?'on':''}" data-y="${y}">${y}</button>`;}).join('');
+  el.querySelectorAll('.ybtn').forEach(b=>b.onclick=()=>setYear(b.dataset.y==='All'?null:+b.dataset.y));
+}
+function updateListLabel(){
+  const base=mode==='single'?'Organizations':'Add to compare';
+  document.getElementById('listLabel').textContent= yearFilter!=null?`${base} · active in ${yearFilter}`:base;
+}
+function setYear(y){yearFilter=y;updateListLabel();renderYearStrip();renderList();
+  document.querySelector('.listwrap').scrollIntoView({behavior:'smooth',block:'nearest'});}
 
 function filtered(){
   const q=searchEl.value.trim().toLowerCase();
   let arr=DATA.clients.map((c,i)=>({c,i}));
+  if(yearFilter!=null){
+    const yi=YEARS.indexOf(yearFilter);
+    arr=arr.filter(o=>clientYears[o.i][yi]>0).map(o=>({c:o.c,i:o.i,yc:clientYears[o.i][yi]}));
+    arr.sort((a,b)=>b.yc-a.yc || b.c.t-a.c.t);
+  }
   if(q)arr=arr.filter(o=>o.c.n.toLowerCase().includes(q));
   return arr;
 }
 function renderList(){
-  const arr=filtered();
-  document.getElementById('listCount').textContent=fmt(arr.length);
-  const max=DATA.clients[0].t;
-  listEl.innerHTML=arr.slice(0,80).map(o=>{
+  const arr=filtered(), CAP=400, total=arr.length;
+  document.getElementById('listCount').textContent = total>CAP ? `top ${CAP} of ${fmt(total)}` : fmt(total);
+  listEl.innerHTML=arr.slice(0,CAP).map((o,pos)=>{
     const inSel = mode==='single' ? selected===o.i : compareSel.includes(o.i);
     const ci = compareSel.indexOf(o.i);
     const dot = mode==='compare'&&ci>=0 ? `<span class="dot" style="background:${PALETTE[ci%PALETTE.length]}"></span>` : '';
+    const rank = yearFilter!=null ? pos+1 : o.i+1;
+    const big  = yearFilter!=null ? o.yc : o.c.t;
+    const meta = yearFilter!=null ? `${fmt(o.yc)} in ${yearFilter} · ${fmt(o.c.t)} total`
+                                  : `${o.c.f}–${o.c.l} · ${fmt(o.c.t)} comms`;
     return `<div class="lrow ${inSel?'sel':''}" data-i="${o.i}">
-      <div class="rk">${o.i+1}</div>
-      <div class="nm"><div class="t">${esc(o.c.n)}</div><div class="m">${o.c.f}–${o.c.l} · ${fmt(o.c.t)} comms</div></div>
-      <div class="ct" style="display:flex;align-items:center;gap:8px">${dot}${fmt(o.c.t)}</div></div>`;
-  }).join('') || `<div style="padding:24px;color:var(--muted)">No matches.</div>`;
+      <div class="rk">${rank}</div>
+      <div class="nm"><div class="t">${esc(o.c.n)}</div><div class="m">${meta}</div></div>
+      <div class="ct" style="display:flex;align-items:center;gap:8px">${dot}${fmt(big)}</div></div>`;
+  }).join('') || `<div style="padding:24px;color:var(--muted)">No matches${yearFilter!=null?' in '+yearFilter:''}.</div>`;
   listEl.querySelectorAll('.lrow').forEach(r=>r.onclick=()=>pick(+r.dataset.i));
 }
 function pick(i){
@@ -389,7 +423,7 @@ function setMode(m){
   mode=m;
   document.getElementById('mSingle').classList.toggle('on',m==='single');
   document.getElementById('mCompare').classList.toggle('on',m==='compare');
-  document.getElementById('listLabel').textContent= m==='single'?'Organizations':'Add to compare';
+  updateListLabel();
   m==='single'?renderSingle():renderCompare();
   renderList();
 }
@@ -398,6 +432,7 @@ document.getElementById('mCompare').onclick=()=>setMode('compare');
 searchEl.oninput=renderList;
 
 // init
+renderYearStrip();
 renderList();
 selected=0; renderSingle();   // open biggest org by default
 setTimeout(()=>document.getElementById('load').classList.add('hide'),350);
